@@ -35,9 +35,10 @@ jobs:
 
   test:
     needs: plan
-    runs-on: [self-hosted, Windows, X64, "${{ vars.QUEUE_RUNNER_LABEL || 'alims-dev' }}"]
+    runs-on: [self-hosted, Windows, X64, "${{ vars.QUEUE_RUNNER_LABEL || 'queue-dev' }}"]
     permissions:
       contents: read
+      issues: write
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -78,6 +79,7 @@ jobs:
           $status = @{spec=$env:SPEC; install=$env:INSTALL; check=$env:CHECK; tests=$env:TESTS} | ConvertTo-Json
           [IO.File]::WriteAllText((Join-Path (Resolve-Path $dir).Path 'job.json'), $status)
       - name: Unggah laporan dan evidence grup
+        id: evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
@@ -86,7 +88,19 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Catat skenario gagal pada grup ini
+        if: ${{ !cancelled() && inputs.mode == 'full-per-group' && steps.tests.outcome == 'failure' }}
+        uses: actions/github-script@v7
+        env:
+          QA_SPEC: ${{ matrix.spec }}
+          EVIDENCE_URL: ${{ steps.evidence.outputs.artifact-url }}
+        with:
+          script: |
+            await require('./scripts/ci-issue.cjs').publishGroup({github,context,core});
+
   report:
+    outputs:
+      failures: ${{ steps.summary.outputs.failures }}
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     needs: [plan, test]
     runs-on: ubuntu-latest
@@ -101,6 +115,7 @@ jobs:
           pattern: queue-group-${{ github.run_id }}-*
           path: qa-output/collected
       - name: Susun hasil dan bukti
+        id: summary
         uses: actions/github-script@v7
         env:
           SPECS: ${{ needs.plan.outputs.specs }}
@@ -118,7 +133,7 @@ jobs:
           path: qa-output/collected/
           retention-days: 14
       - name: Buat atau perbarui issue hasil QA
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.mode != 'full-per-group' }}
         uses: actions/github-script@v7
         env:
           MODE: ${{ inputs.mode }}
@@ -127,3 +142,52 @@ jobs:
         with:
           script: |
             await require('./scripts/ci-issue.cjs').publish({github,context,core});
+
+  retest:
+    needs: report
+    if: ${{ !cancelled() && inputs.mode == 'full-per-group' && needs.report.outputs.failures != '' && needs.report.outputs.failures != '[]' }}
+    runs-on: [self-hosted, Windows, X64, "${{ vars.QUEUE_RUNNER_LABEL || 'queue-dev' }}"]
+    name: Uji ulang - ${{ matrix.failure.title }}
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        failure: ${{ fromJSON(needs.report.outputs.failures) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm.cmd ci
+      - name: Jalankan satu skenario
+        id: retry
+        env:
+          QA_MODE: single
+          QA_SPEC: ${{ matrix.failure.spec }}
+          QA_SELECTION: ${{ format('{0} | {1}', matrix.failure.spec, matrix.failure.title) }}
+          QA_ENV: ${{ secrets.QA_ENV }}
+          QA_FIXTURES: ${{ secrets.QA_FIXTURES }}
+        run: node scripts/ci-queue.cjs
+      - name: Unggah bukti uji ulang
+        id: evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: queue-retest-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.failure.id }}
+          path: qa-output/${{ matrix.failure.spec }}/
+          retention-days: 14
+      - name: Tindak lanjuti issue skenario
+        if: ${{ !cancelled() }}
+        uses: actions/github-script@v7
+        env:
+          QA_SPEC: ${{ matrix.failure.spec }}
+          TEST_ID: ${{ matrix.failure.id }}
+          TEST_OUTCOME: ${{ steps.retry.outcome }}
+          EVIDENCE_URL: ${{ steps.evidence.outputs.artifact-url }}
+        with:
+          script: |
+            await require('./scripts/ci-issue.cjs').finishRetest({github,context,core});
