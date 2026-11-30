@@ -58,6 +58,7 @@ jobs:
         run: npm.cmd run check
       - name: Jalankan tes Queue
         id: tests
+        continue-on-error: ${{ inputs.mode == 'full-per-group' }}
         env:
           QA_ENV: ${{ secrets.QA_ENV }}
           QA_FIXTURES: ${{ secrets.QA_FIXTURES }}

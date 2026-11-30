@@ -81,6 +81,7 @@ async function summarize({github,context,core}) {
   core.setOutput('failures', JSON.stringify(failedScenarios));
   fs.writeFileSync(file,body);
   await core.summary.addRaw(body).write();
+  if (process.env.MODE === 'full-per-group' && groupErrors.length) core.setFailed('Laporan grup tidak lengkap atau mengandung error runner.');
 }
 async function publish({github,context,core}) {
   const marker='<!-- queue-qa-run:'+context.runId+' -->';
@@ -127,6 +128,11 @@ function evidenceLink(context) {
 async function publishGroup({github, context, core}) {
   const spec = process.env.QA_SPEC;
   const report = read(path.join('qa-output', spec, 'results.json'));
+  const tests = specsOf(report).flatMap(item => item.tests);
+  const hasInterrupted = tests.some(test => test.results.some(result => result.status === 'interrupted'));
+  if (report.errors?.length || hasInterrupted || !tests.some(test => test.status === 'unexpected')) {
+    core.setFailed('Eksekusi grup gagal atau terputus di luar kegagalan skenario yang dapat diuji ulang.');
+  }
   const issues = await issuesForRun(github, context);
   for (const item of specsOf(report)) {
     const failed = item.tests.find(test => test.status === 'unexpected');
