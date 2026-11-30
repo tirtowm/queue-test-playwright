@@ -83,30 +83,6 @@ async function summarize({github,context,core}) {
   await core.summary.addRaw(body).write();
   if (process.env.MODE === 'full-per-group' && groupErrors.length) core.setFailed('Laporan grup tidak lengkap atau mengandung error runner.');
 }
-async function publish({github,context,core}) {
-  const marker='<!-- queue-qa-run:'+context.runId+' -->';
-  const run=runUrl(context);
-  const full=process.env.FULL_URL?'[Unduh artifact seluruh grup]('+process.env.FULL_URL+')\n\n':'';
-  const summary=fs.existsSync(file)?fs.readFileSync(file,'utf8'):'Ringkasan tidak berhasil dibuat. Periksa log job report.';
-  const body=[marker,full+summary.slice(0,59000),'[Log eksekusi]('+run+')'].join('\n\n');
-  const title=('[Queue QA] '+process.env.MODE+' '+(process.env.SELECTION||'')+' · run '+context.runNumber).slice(0,240);
-  const issues=await github.paginate(github.rest.issues.listForRepo,{...context.repo,state:'all',per_page:100});
-  const existing=issues.find(x=>!x.pull_request && x.body?.includes(marker));
-  const {data}=existing
-    ? await github.rest.issues.update({...context.repo,issue_number:existing.number,title,body})
-    : await github.rest.issues.create({...context.repo,title,body});
-  core.info('Issue hasil QA: '+data.html_url);
-}
-function scenarioMarker(context, id) {
-  return '<!-- queue-failure:' + context.runId + ':' + id + ' -->';
-}
-
-async function issuesForRun(github, context) {
-  const issues = await github.paginate(github.rest.issues.listForRepo,
-    {...context.repo, state:'all', per_page:100});
-  return issues.filter(issue => !issue.pull_request);
-}
-
 function diagnostics(result) {
   if (!result) return 'Laporan eksekusi skenario tidak tersedia.';
   const errors = (result.errors || []).map(error =>
@@ -125,60 +101,58 @@ function evidenceLink(context) {
     '[Lihat log job](' + runUrl(context) + ')';
 }
 
-async function publishGroup({github, context, core}) {
-  const spec = process.env.QA_SPEC;
+async function recordResults({github, context, core}) {
+  const {QA_SPEC: spec, TEST_ID: retryId, TEST_OUTCOME: outcome} = process.env;
   const report = read(path.join('qa-output', spec, 'results.json'));
-  const tests = specsOf(report).flatMap(item => item.tests);
-  const hasInterrupted = tests.some(test => test.results.some(result => result.status === 'interrupted'));
-  if (report.errors?.length || hasInterrupted || !tests.some(test => test.status === 'unexpected')) {
-    core.setFailed('Eksekusi grup gagal atau terputus di luar kegagalan skenario yang dapat diuji ulang.');
-  }
-  const issues = await issuesForRun(github, context);
-  for (const item of specsOf(report)) {
-    const failed = item.tests.find(test => test.status === 'unexpected');
-    if (!failed) continue;
-    const marker = scenarioMarker(context, item.id);
-    const row = cases.find(c => item.title.startsWith(c.id + ' '));
-    const stableMarker = '<!-- queue-scenario:' + item.id + ' -->';
-    const body = [marker, stableMarker, '**Skenario** ' + item.title, '**Lokasi** `' + spec + ':' + item.line + '`',
-      'Reproduksi: jalankan skenario ini melalui workflow Satu skenario pada commit `' + context.sha + '`.',
-      row && 'Langkah: ' + row.steps, row && 'Expected: ' + row.expected,
-      diagnostics(failed.results.at(-1)), evidenceLink(context), '[Run QA](' + runUrl(context) + ')'
-    ].filter(Boolean).join('\n\n');
-    const existing = issues.find(issue => issue.body?.includes(marker)) ||
-      issues.find(issue => issue.state === 'open' && issue.body?.includes(stableMarker));
-    if (existing && !existing.body?.includes(marker)) {
-      await github.rest.issues.createComment({...context.repo, issue_number:existing.number, body:existing.body});
-    }
-    const response = existing
-      ? await github.rest.issues.update({...context.repo, issue_number:existing.number, body, state:'open'})
-      : await github.rest.issues.create({...context.repo, title:('[Queue QA] ' + item.title).slice(0, 240), body});
-    core.info(response.data.html_url);
-  }
-}
-
-async function finishRetest({github, context, core}) {
-  const id = process.env.TEST_ID;
-  const issues = await issuesForRun(github, context);
-  const issue = issues.find(issue => issue.body?.includes(scenarioMarker(context, id)));
-  if (!issue) throw Error('Issue awal untuk skenario ' + id + ' tidak ditemukan.');
-  const target = {...context.repo, issue_number:issue.number};
-  const filename = path.join('qa-output', process.env.QA_SPEC, 'results.json');
-  const report = fs.existsSync(filename) ? read(filename) : {};
   const items = specsOf(report);
-  const test = items.length === 1 && items[0].id === id && items[0].tests.length === 1
-    ? items[0].tests[0] : undefined;
-  const result = test?.results.at(-1);
-  const passed = process.env.TEST_OUTCOME === 'success' && !report.errors?.length &&
-    test?.status === 'expected' && result?.status === 'passed';
-  const marker = '<!-- queue-retest:' + context.runId + ':' + process.env.GITHUB_RUN_ATTEMPT + ':' + id + ' -->';
-  const body = [marker, passed ? '**Uji ulang lulus.**' : '**Uji ulang belum lulus.**',
-    diagnostics(result), evidenceLink(context)].join('\n\n');
-  const comments = await github.paginate(github.rest.issues.listComments, {...target, per_page:100});
-  const previous = comments.find(comment => comment.body?.includes(marker));
-  if (previous) await github.rest.issues.updateComment({...context.repo, comment_id:previous.id, body});
-  else await github.rest.issues.createComment({...target, body});
-  if (passed) await github.rest.issues.update({...target, state:'closed', state_reason:'completed'});
-  else core.setFailed('Uji ulang belum lulus untuk issue #' + issue.number);
+  if (retryId && (items.length !== 1 || items[0].id !== retryId || items[0].tests.length !== 1)) {
+    throw Error('Laporan uji ulang tidak sesuai dengan skenario yang diminta.');
+  }
+  const tests = items.flatMap(item => item.tests);
+  const interrupted = tests.some(test => test.results.some(result => result.status === 'interrupted'));
+  if (report.errors?.length || interrupted ||
+      (outcome === 'failure' && !tests.some(test => test.status === 'unexpected'))) {
+    core.setFailed('Eksekusi tidak lengkap atau mengalami error di luar skenario.');
+  }
+
+  const open = await github.paginate(github.rest.issues.listForRepo,
+    {...context.repo, state:'open', per_page:100});
+  for (const item of items) {
+    const test = item.tests[0];
+    const result = test?.results.at(-1);
+    const passed = test?.status === 'expected' && result?.status === 'passed';
+    const failed = test?.status === 'unexpected' && ['failed', 'timedOut'].includes(result?.status);
+    if (retryId && !passed) core.setFailed('Uji ulang belum lulus.');
+    if (!failed && (!passed || report.errors?.length || (retryId && outcome !== 'success'))) continue;
+
+    const key = '<!-- queue-scenario:' + item.id + ' -->';
+    const issue = open.find(entry => !entry.pull_request && entry.body?.includes(key)) ||
+      open.find(entry => !entry.pull_request && !entry.body?.includes('<!-- queue-scenario:') &&
+        [item.title, '[Queue QA] ' + item.title].includes(entry.title));
+    if (passed && !issue) continue;
+
+    const event = '<!-- queue-result:' + [context.runId, process.env.GITHUB_RUN_ATTEMPT,
+      retryId ? 'retry' : 'initial', item.id].join(':') + ' -->';
+    const stage = retryId ? 'Uji ulang' : 'Tes';
+    const row = cases.find(c => item.title.includes(c.id) && item.title.match(/QV2-\d{3}/g)?.length === 1);
+    const body = [event, '**' + stage + (passed ? ' lulus.**' : ' gagal.**'), item.title,
+      'Lokasi: `' + spec + ':' + item.line + '`',
+      failed && 'Reproduksi: jalankan workflow Satu skenario pada commit `' + context.sha + '`.',
+      failed && row && 'Langkah: ' + row.steps, failed && row && 'Expected: ' + row.expected,
+      diagnostics(result), evidenceLink(context), '[Run QA](' + runUrl(context) + ')'
+    ].filter(Boolean).join('\n\n');
+    if (!issue) {
+      await github.rest.issues.create({...context.repo, title:item.title.slice(0, 240), body:key + '\n\n' + body});
+      continue;
+    }
+    const target = {...context.repo, issue_number:issue.number};
+    if (!issue.body?.includes(event)) {
+      const comments = await github.paginate(github.rest.issues.listComments, {...target, per_page:100});
+      if (!comments.some(comment => comment.body?.includes(event))) {
+        await github.rest.issues.createComment({...target, body});
+      }
+    }
+    if (passed) await github.rest.issues.update({...target, state:'closed', state_reason:'completed'});
+  }
 }
-module.exports={summarize,publish,publishGroup,finishRetest};
+module.exports = {summarize, recordResults};
