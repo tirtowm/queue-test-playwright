@@ -1,0 +1,21 @@
+{
+  "name": "queue-test-playwright",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "test:ui": "playwright test --ui",
+    "smoke": "playwright test --grep @public",
+    "journey": "playwright test --grep @journey",
+    "plan": "playwright test --list",
+    "coverage": "node scripts/check-plan.cjs",
+    "guided": "node scripts/guided.cjs",
+    "check": "tsc --noEmit",
+    "report": "playwright show-report playwright-report/queue"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.9",
+    "typescript": "5.9.3"
+  }
+}

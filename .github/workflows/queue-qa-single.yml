@@ -1,0 +1,52 @@
+name: Queue QA - Satu skenario
+on:
+  workflow_dispatch:
+    inputs:
+      selection:
+        description: Pilih tes Playwright
+        type: choice
+        required: true
+        options:
+          - 'access.spec.ts | @public Monitor tersambung dan jam WIB tampil'
+          - 'access.spec.ts | @public Kios baru meminta pairing'
+          - 'access.spec.ts | @public QV2-002 Login ditolak'
+          - 'access.spec.ts | QV2-001 Login lima petugas'
+          - 'access.spec.ts | QV2-004 Monitor publik dan sign out'
+          - 'access.spec.ts | @public Monitor bebas kontrol operator'
+          - 'admin.spec.ts | QV2-050 Kontrol publik'
+          - 'admin.spec.ts | Master kategori · pemetaan baseline QV2'
+          - 'admin.spec.ts | QV2-055 Auto-fit dan Mode TV'
+          - 'admin.spec.ts | Konfigurasi pagination · batas interval dan kapasitas'
+          - 'admin.spec.ts | Operations · konfigurasi audio dan riwayat'
+          - 'journey.spec.ts | @journey'
+          - 'journey.spec.ts | @target'
+          - 'layout.spec.ts | QV2-056 · simulasi tujuh kategori dalam mode pagination'
+          - 'layout.spec.ts | QV2-053 · ukuran logo dan jam saat simulasi panggilan'
+          - 'login-cooldown.spec.ts | Cooldown login lokal · pulih setelah Retry-After'
+          - 'login-cooldown.spec.ts | Cooldown login lokal · berhenti setelah retry'
+          - 'master.spec.ts | QV2-009 Master bilingual · persistensi terjemahan dan prefix'
+          - 'monitor.spec.ts | QV2-049 · dimensi, header dan gambar pada dua resolusi'
+          - 'monitor.spec.ts | QV2-058 · pemulihan koneksi browser'
+          - 'monitor.spec.ts | QV2-054 Preview terisolasi'
+          - 'operations.spec.ts | QV2-003 Pembatasan peran'
+          - 'operations.spec.ts | QV2-062 · urutan segmen, handler dan kolom riwayat'
+          - 'operations.spec.ts | QV2-063 Tata letak recovery · dua baris recovery'
+          - 'pairing.spec.ts | @pairing QV2-015 QV2-016 QV2-017 · persaingan, pemulihan, rotasi kode'
+          - 'print.spec.ts | @printer QV2-033 Simpan printer Windows · Test Print Windows'
+permissions:
+  contents: read
+  issues: write
+  actions: read
+concurrency:
+  group: queue-dev-qa
+  cancel-in-progress: false
+jobs:
+  qa:
+    uses: ./.github/workflows/queue-run.yml
+    with:
+      mode: single
+      selection: ${{ inputs.selection }}
+    secrets:
+      QA_ENV: ${{ secrets.QUEUE_QA_ENV }}
+      QA_FIXTURES: ${{ secrets.QUEUE_QA_FIXTURES }}
+

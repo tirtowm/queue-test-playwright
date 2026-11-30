@@ -1,0 +1,36 @@
+name: Queue QA - Satu grup
+on:
+  workflow_dispatch:
+    inputs:
+      selection:
+        description: Pilih file spec
+        type: choice
+        required: true
+        options:
+          - 'access.spec.ts'
+          - 'admin.spec.ts'
+          - 'journey.spec.ts'
+          - 'layout.spec.ts'
+          - 'login-cooldown.spec.ts'
+          - 'master.spec.ts'
+          - 'monitor.spec.ts'
+          - 'operations.spec.ts'
+          - 'pairing.spec.ts'
+          - 'print.spec.ts'
+permissions:
+  contents: read
+  issues: write
+  actions: read
+concurrency:
+  group: queue-dev-qa
+  cancel-in-progress: false
+jobs:
+  qa:
+    uses: ./.github/workflows/queue-run.yml
+    with:
+      mode: spec
+      selection: ${{ inputs.selection }}
+    secrets:
+      QA_ENV: ${{ secrets.QUEUE_QA_ENV }}
+      QA_FIXTURES: ${{ secrets.QUEUE_QA_FIXTURES }}
+

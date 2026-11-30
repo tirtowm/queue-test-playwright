@@ -1,0 +1,129 @@
+name: Queue QA - Jalankan dan laporkan
+on:
+  workflow_call:
+    inputs:
+      mode:
+        required: true
+        type: string
+      selection:
+        type: string
+        default: ''
+    secrets:
+      QA_ENV:
+        required: true
+      QA_FIXTURES:
+        required: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      specs: ${{ steps.plan.outputs.specs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        uses: actions/github-script@v7
+        env:
+          MODE: ${{ inputs.mode }}
+          SELECTION: ${{ inputs.selection }}
+        with:
+          script: |
+            const {plan} = require('./scripts/ci-queue.cjs');
+            core.setOutput('specs', JSON.stringify(plan(process.env.MODE, process.env.SELECTION)));
+
+  test:
+    needs: plan
+    runs-on: [self-hosted, Windows, X64, "${{ vars.QUEUE_RUNNER_LABEL || 'alims-dev' }}"]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        spec: ${{ fromJSON(needs.plan.outputs.specs) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Pasang dependensi
+        id: install
+        run: npm.cmd ci
+      - name: Periksa TypeScript
+        id: check
+        run: npm.cmd run check
+      - name: Jalankan tes Queue
+        id: tests
+        env:
+          QA_ENV: ${{ secrets.QA_ENV }}
+          QA_FIXTURES: ${{ secrets.QA_FIXTURES }}
+          QA_MODE: ${{ inputs.mode }}
+          QA_SELECTION: ${{ inputs.selection }}
+          QA_SPEC: ${{ matrix.spec }}
+        run: node scripts/ci-queue.cjs
+      - name: Simpan status grup
+        if: ${{ !cancelled() }}
+        env:
+          SPEC: ${{ matrix.spec }}
+          INSTALL: ${{ steps.install.outcome }}
+          CHECK: ${{ steps.check.outcome }}
+          TESTS: ${{ steps.tests.outcome }}
+        shell: powershell
+        run: |
+          $dir = Join-Path 'qa-output' $env:SPEC
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $status = @{spec=$env:SPEC; install=$env:INSTALL; check=$env:CHECK; tests=$env:TESTS} | ConvertTo-Json
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path $dir).Path 'job.json'), $status)
+      - name: Unggah laporan dan evidence grup
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: queue-group-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.spec }}
+          path: qa-output/${{ matrix.spec }}/
+          retention-days: 14
+          if-no-files-found: error
+
+  report:
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    needs: [plan, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: queue-group-${{ github.run_id }}-*
+          path: qa-output/collected
+      - name: Susun hasil dan bukti
+        uses: actions/github-script@v7
+        env:
+          SPECS: ${{ needs.plan.outputs.specs }}
+          MODE: ${{ inputs.mode }}
+          SELECTION: ${{ inputs.selection }}
+        with:
+          script: |
+            await require('./scripts/ci-issue.cjs').summarize({github,context,core});
+      - name: Unggah seluruh grup dan ringkasan
+        id: full
+        if: inputs.mode == 'full-per-group'
+        uses: actions/upload-artifact@v4
+        with:
+          name: queue-full-per-group-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qa-output/collected/
+          retention-days: 14
+      - name: Buat atau perbarui issue hasil QA
+        if: ${{ !cancelled() }}
+        uses: actions/github-script@v7
+        env:
+          MODE: ${{ inputs.mode }}
+          SELECTION: ${{ inputs.selection }}
+          FULL_URL: ${{ steps.full.outputs.artifact-url }}
+        with:
+          script: |
+            await require('./scripts/ci-issue.cjs').publish({github,context,core});

@@ -1,0 +1,19 @@
+name: Queue QA - Semua grup
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+  actions: read
+concurrency:
+  group: queue-dev-qa
+  cancel-in-progress: false
+jobs:
+  qa:
+    uses: ./.github/workflows/queue-run.yml
+    with:
+      mode: full-per-group
+    secrets:
+      QA_ENV: ${{ secrets.QUEUE_QA_ENV }}
+      QA_FIXTURES: ${{ secrets.QUEUE_QA_FIXTURES }}
+
