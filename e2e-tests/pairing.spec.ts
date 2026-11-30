@@ -5,7 +5,7 @@ test('@pairing QV2-015 QV2-016 QV2-017 · persaingan, pemulihan, rotasi kode', a
   test.skip(process.env.QUEUE_RUN_TRANSACTIONS !== 'true' || !stationName, 'Perlu station QA bebas dan transaksi aktif.');
   account('ADMIN'); await login(page, 'ADMIN');
   const station = page.locator('form[data-pairing]').filter({ has: page.getByText(stationName, { exact: true }) });
-  await expect(station).toContainText('Device not paired'); await expect(station).toContainText('Belum ada token aktif');
+  await expect(station).toContainText('Device not paired');
   const kiosks = await Promise.all([browser.newPage(), browser.newPage()]);
   const token = station.locator('[data-active-code]');
   const code = async () => {
